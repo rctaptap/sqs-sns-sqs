@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Lambda-SQS-SNS pipeline: Lambda_Trigger → Source_Queue → Lambda_Processor (ESM) → SNS_Topic → Destination_Queue
+
+Resources:
+
+  SourceDLQ:
+    Type: AWS::SQS::Queue
+
+  DestinationDLQ:
+    Type: AWS::SQS::Queue
+
+  SourceQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 30
+      RedrivePolicy:
+        maxReceiveCount: 3
+        deadLetterTargetArn: !GetAtt SourceDLQ.Arn
+
+  DestinationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedrivePolicy:
+        maxReceiveCount: 3
+        deadLetterTargetArn: !GetAtt DestinationDLQ.Arn
+
+  SnsTopic:
+    Type: AWS::SNS::Topic
+
+  LambdaTriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaTriggerPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt SourceQueue.Arn
+
+  LambdaProcessorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaProcessorPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt SourceQueue.Arn
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref SnsTopic
+
+  LambdaTrigger:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: trigger.handler
+      Role: !GetAtt LambdaTriggerRole.Arn
+      Code:
+        S3Bucket: cf-templates-poxm0f1vke97-us-east-1
+        S3Key: lambda-sqs-sns-pipeline/trigger.zip
+      Environment:
+        Variables:
+          SOURCE_QUEUE_URL: !Ref SourceQueue
+
+  LambdaProcessor:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: processor.handler
+      Role: !GetAtt LambdaProcessorRole.Arn
+      Code:
+        S3Bucket: cf-templates-poxm0f1vke97-us-east-1
+        S3Key: lambda-sqs-sns-pipeline/processor.zip
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref SnsTopic
+
+  SnsSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref SnsTopic
+      Endpoint: !GetAtt DestinationQueue.Arn
+      RawMessageDelivery: false
+
+  DestinationQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref DestinationQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: sqs:SendMessage
+            Resource: !GetAtt DestinationQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref SnsTopic
+
+  LambdaProcessorESM:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt SourceQueue.Arn
+      FunctionName: !Ref LambdaProcessor
+      BatchSize: 1
+      Enabled: true
+
+Outputs:
+
+  SourceQueueUrl:
+    Value: !Ref SourceQueue
+
+  SourceQueueArn:
+    Value: !GetAtt SourceQueue.Arn
+
+  SnsTopicArn:
+    Value: !Ref SnsTopic
+
+  DestinationQueueUrl:
+    Value: !Ref DestinationQueue
+
+  DestinationQueueArn:
+    Value: !GetAtt DestinationQueue.Arn

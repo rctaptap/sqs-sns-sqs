@@ -1,0 +1,4 @@
+pytest
+hypothesis
+boto3
+pytest-mock
